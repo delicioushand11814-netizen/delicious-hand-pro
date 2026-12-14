@@ -747,7 +747,7 @@ function applyMenu(doc) {
 function applySettings(doc) {
   SHOP = Object.assign({}, DEFAULT_SETTINGS, doc || {});
   SERVICES = (Array.isArray(SHOP.services) && SHOP.services.length ? SHOP.services : DEFAULT_SERVICES).map(function (s) {
-    return { id: s.id, name: s.name, from: Number(s.from), to: Number(s.to), active: s.active !== false };
+    return { id: s.id, name: (s.id === "tiffin" && /^tiffin$/i.test(String(s.name).trim())) ? "Morningbites" : s.name, from: Number(s.from), to: Number(s.to), active: s.active !== false };
   });
   TIFFIN_CHARGE = Number(SHOP.tiffinBox) || 0;
   GST_RATE = (Number(SHOP.gstPercent) || 0) / 100;
