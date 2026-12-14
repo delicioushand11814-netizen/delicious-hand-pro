@@ -1060,12 +1060,12 @@ function stepsHtml(status, type) {
   var cur = ORDER_STEPS.indexOf(status || "new"); if (cur < 0) cur = 0;
   return ORDER_STEPS.map(function (k, i) {
     var cls = i < cur ? "done" : i === cur ? "now" : "";
-    return '<li class="' + cls + '"><i>' + (i < cur ? "?" : i + 1) + "</i><span>" + esc(stepLabel(k, type)) + "</span></li>";
+    return '<li class="' + cls + '"><i>' + (i < cur ? "✓" : i + 1) + "</i><span>" + esc(stepLabel(k, type)) + "</span></li>";
   }).join("");
 }
 function setTick(kind) {
   var el = $("tick"); el.className = "tick" + (kind ? " " + kind : "");
-  el.textContent = kind === "ok" ? "?" : kind === "bad" ? "!" : "…";
+  el.textContent = kind === "ok" ? "✓" : kind === "bad" ? "!" : "…";
 }
 function showResult() {
   var o = state.order, ok = state.saved || state.emailed;
