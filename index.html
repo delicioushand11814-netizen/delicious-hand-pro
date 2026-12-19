@@ -211,6 +211,25 @@ form.checkout { display: grid; gap: 12px; margin-top: 18px; }
 }
 @media (max-width: 380px) { .modes { grid-template-columns: 1fr 1fr 1fr; } .mode small { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* cancel and feedback */
+.cx { margin-top: 16px; text-align: left; border: 1px solid var(--line); border-radius: 16px; padding: 14px; background: var(--surface-2); display: grid; gap: 10px; }
+.cx h3 { font-family: var(--display); font-size: 1.05rem; font-weight: 700; margin: 0; }
+.cx p { color: var(--muted); font-size: .92rem; margin: 0; }
+.cx a { color: var(--brand); font-weight: 700; }
+.cx select, .cx textarea { width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; padding: 10px 11px; font: inherit; color: inherit; }
+.cx textarea { resize: vertical; }
+.cx-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cx-ask, .cx-confirm { display: grid; gap: 10px; }
+.danger-btn { border: 1px solid var(--nonveg); color: var(--nonveg); background: transparent; border-radius: 14px; padding: 12px; font-weight: 700; width: 100%; }
+.danger-btn:hover:not(:disabled) { background: var(--nonveg); color: #fff; }
+.danger-solid { border: 0; background: var(--nonveg); color: #fff; border-radius: 14px; padding: 12px; font-weight: 700; }
+.danger-solid:disabled, .cx .go:disabled { opacity: .55; cursor: not-allowed; }
+.stars { display: flex; gap: 2px; justify-content: center; }
+.star { border: 0; background: transparent; font-size: 2.1rem; line-height: 1; padding: 2px 5px; min-width: 44px; min-height: 44px; color: var(--line); cursor: pointer; }
+.star.on { color: var(--gold); }
+.fb-thanks { text-align: center; }
+.fb-thanks .stars-static { color: var(--gold); font-size: 1.5rem; letter-spacing: 3px; }
 </style>
 </head>
 <body>
@@ -308,8 +327,10 @@ form.checkout { display: grid; gap: 12px; margin-top: 18px; }
     <p id="doneText"></p>
     <p class="coins" id="coinMsg"></p>
     <ol class="steps" id="steps"></ol>
+    <div id="modalCancel"></div>
     <div class="receipt" id="summary"></div>
     <div class="paynote" id="payNote"></div>
+    <div id="modalFeedback"></div>
     <div class="actions">
       <button class="go" type="button" id="retryBtn" hidden>Try sending again</button>
       <a class="wa" id="waLink" href="#" target="_blank" rel="noopener">Send order on WhatsApp</a>
@@ -329,6 +350,7 @@ form.checkout { display: grid; gap: 12px; margin-top: 18px; }
     </div>
     <p class="track-msg" id="trackMsg" aria-live="polite"></p>
     <ol class="steps" id="trackSteps"></ol>
+    <div id="trackExtra"></div>
     <div class="actions"><button class="ghost" type="button" id="trackClose">Close</button></div>
   </div>
 </div>
@@ -612,6 +634,29 @@ var DB = (function () {
     }
     return fs.collection("publicOrders").doc(no).onSnapshot(function (s) { f(s.exists ? s.data() : null); }, function () { f(null); });
   }
+  /* ---- cancel and feedback from the customer (added) ---- */
+  function pubPatch(no, part) {
+    if (demo) {
+      try {
+        var cur = lsGet("pub_" + no, { no: no });
+        Object.keys(part).forEach(function (k) { cur[k] = part[k]; });
+        cur.no = no; cur.updatedAt = new Date().toISOString();
+        lsSet("pub_" + no, cur); emit("orders"); emit("publicOrders");
+        return Promise.resolve(true);
+      } catch (e) { return Promise.reject(e); }
+    }
+    var p = {}; Object.keys(part).forEach(function (k) { p[k] = part[k]; });
+    p.no = no; p.updatedAt = stamp();
+    return fs.collection("publicOrders").doc(no).set(p, { merge: true }).then(function () { return true; });
+  }
+  function cancelOrder(no, reason) {
+    return pubPatch(no, { status: "cancelled", cancelledBy: "customer", cancelReason: String(reason || "").slice(0, 80),
+      cancelledAt: demo ? new Date().toISOString() : stamp() });
+  }
+  function sendFeedback(no, rating, comment, name) {
+    return pubPatch(no, { rating: Number(rating), comment: String(comment || "").slice(0, 500), fbName: String(name || "").slice(0, 40),
+      feedbackAt: demo ? new Date().toISOString() : stamp() });
+  }
   function login(email, pw) {
     if (demo) {
       if (String(email).trim().toLowerCase() !== OWNER_EMAIL) return Promise.reject({ code: "auth/user-not-found" });
@@ -632,6 +677,7 @@ var DB = (function () {
     return au.currentUser.updatePassword(pw);
   }
   return { init: init, watch: watch, save: save, addOrder: addOrder, setStatus: setStatus, track: track,
+    cancelOrder: cancelOrder, sendFeedback: sendFeedback,
     login: login, logout: logout, onAuth: onAuth, changePassword: changePassword, isDemo: function () { return demo; } };
 })();
 
@@ -1096,12 +1142,34 @@ function showResult() {
 }
 function subscribeOrder(o) {
   if (popStop) popStop();
+  var got = false;
   popStop = DB.track(o.no, function (rec) {
-    var st = rec && rec.status ? rec.status : "new";
-    $("steps").innerHTML = stepsHtml(st, o.type);
-    if (st === "done") { $("doneTitle").textContent = "Completed. Enjoy your meal!"; setTick("ok"); }
-    else if (st !== "new") $("doneTitle").textContent = stepLabel(st, o.type);
+    if (!rec && got) return;
+    got = true;
+    applyOrderRec(o, rec);
   });
+}
+function applyOrderRec(o, rec) {
+  var st = rec && rec.status ? rec.status : "new";
+  if (st === "cancelled") {
+    $("steps").innerHTML = "";
+    $("doneTitle").textContent = "Order cancelled";
+    $("doneText").textContent = rec.cancelledBy === "owner"
+      ? "The restaurant cancelled order " + o.no + ". Please call us if you have any questions."
+      : "Your order " + o.no + " has been cancelled. We hope to serve you next time.";
+    setTick("bad");
+  } else {
+    $("steps").innerHTML = stepsHtml(st, o.type);
+    setTick("ok");
+    $("doneText").textContent = "Thank you, " + o.name + ". Your order " + o.no + " is with the kitchen.";
+    if (st === "done") $("doneTitle").textContent = "Completed. Enjoy your meal!";
+    else if (st === "new") $("doneTitle").textContent = "Order received";
+    else $("doneTitle").textContent = stepLabel(st, o.type);
+  }
+  var c = { no: o.no, status: st, cancelledBy: rec && rec.cancelledBy, mine: true, saved: state.saved,
+    upi: o.payment === "UPI payment", rating: (rec && rec.rating) || (fbGet(o.no) || {}).rating || 0 };
+  renderCx($("modalCancel"), c, "cancel");
+  renderCx($("modalFeedback"), c, "feedback");
 }
 function send() {
   var o = state.order;
@@ -1112,6 +1180,7 @@ function send() {
     state.emailed = state.emailed || r[1];
     state.sending = false;
     $("submitBtn").disabled = false;
+    if (state.saved || state.emailed) markMine(o.no);
     showResult();
     if (state.saved || state.emailed) rememberDevice(o);
   });
@@ -1130,6 +1199,8 @@ function openPopup(o, c) {
   $("doneText").textContent = "Please wait a moment.";
   setTick("");
   $("steps").innerHTML = "";
+  $("modalCancel").innerHTML = ""; $("modalCancel")._sig = "";
+  $("modalFeedback").innerHTML = ""; $("modalFeedback")._sig = "";
   $("retryBtn").hidden = true;
   $("modal").hidden = false;
   $("doneTitle").focus();
@@ -1192,10 +1263,109 @@ function closeModal() {
 }
 $("doneClose").addEventListener("click", closeModal);
 
+/* ---- cancel and feedback ---- */
+var CANCEL_REASONS = ["Ordered by mistake", "Taking too long", "Changed my mind", "Found another option", "Other"];
+function myOrders() { try { return JSON.parse(localStorage.getItem("dh_mine") || "[]"); } catch (e) { return []; } }
+function isMine(no) { return myOrders().indexOf(no) > -1; }
+function markMine(no) {
+  try {
+    var a = myOrders().filter(function (n) { return n !== no; }); a.unshift(no);
+    localStorage.setItem("dh_mine", JSON.stringify(a.slice(0, 30)));
+  } catch (e) {}
+}
+function fbGet(no) { try { return JSON.parse(localStorage.getItem("dh_fb_" + no) || "null"); } catch (e) { return null; } }
+function fbSet(no, v) { try { localStorage.setItem("dh_fb_" + no, JSON.stringify(v)); } catch (e) {} }
+function starsText(n) { n = Math.max(0, Math.min(5, Number(n) || 0)); return "★★★★★".slice(0, n) + "☆☆☆☆☆".slice(0, 5 - n); }
+function callLink() { return '<a href="' + esc(telHref(SHOP.phone)) + '">call the restaurant</a>'; }
+function cancelHtml(c) {
+  if (c.status === "cancelled") return "";
+  if (!c.mine) return '<div class="cx"><p>To cancel or rate an order, use the phone you ordered from, or ' + callLink() + ".</p></div>";
+  if (c.status === "done") return "";
+  if (c.status !== "new") return '<div class="cx"><p>Your food is already being made. To cancel now, please ' + callLink() + ".</p></div>";
+  if (c.saved === false) return "";
+  var opts = CANCEL_REASONS.map(function (r) { return '<option value="' + esc(r) + '">' + esc(r) + "</option>"; }).join("");
+  return '<div class="cx"><div class="cx-ask"><p>Changed your mind? You can cancel until the kitchen starts cooking.</p>' +
+    '<button class="danger-btn" type="button" data-cx="cancel-open">Cancel this order</button></div>' +
+    '<div class="cx-confirm" hidden><h3>Cancel order ' + esc(c.no) + "?</h3>" +
+    '<select class="cx-reason" aria-label="Reason for cancelling"><option value="">Reason (optional)</option>' + opts + "</select>" +
+    (c.upi ? "<p>If you already paid by UPI, please message the restaurant about your refund.</p>" : "") +
+    '<div class="cx-btns"><button class="ghost" type="button" data-cx="cancel-keep">Keep my order</button>' +
+    '<button class="danger-solid" type="button" data-cx="cancel-yes">Yes, cancel it</button></div>' +
+    '<p class="err cx-err" role="alert"></p></div></div>';
+}
+function feedbackHtml(c) {
+  if (c.status === "cancelled" || !c.mine) return "";
+  if (c.rating) return '<div class="cx fb-thanks"><h3>Thank you for your feedback</h3><div class="stars-static" aria-label="' + esc(c.rating) + ' out of 5">' + starsText(c.rating) + "</div></div>";
+  var st = "";
+  for (var i = 1; i <= 5; i++) st += '<button class="star" type="button" data-cx="star" data-n="' + i + '" aria-label="' + i + (i === 1 ? " star" : " stars") + '" aria-pressed="false">★</button>';
+  return '<div class="cx"><h3>How was your experience?</h3><div class="stars" role="group" aria-label="Rate your order">' + st + "</div>" +
+    '<textarea class="cx-comment" rows="2" maxlength="500" placeholder="Tell us what you liked or what we can do better (optional)" aria-label="Your feedback"></textarea>' +
+    '<button class="go" type="button" data-cx="fb-send">Send feedback</button><p class="err cx-fberr" role="alert"></p></div>';
+}
+function renderCx(el, c, parts) {
+  var sig = [c.no, c.status, c.cancelledBy, c.mine, c.saved, c.rating, parts].join("|");
+  if (el._sig === sig) return;
+  el._sig = sig;
+  var h = (parts.indexOf("cancel") > -1 ? cancelHtml(c) : "") + (parts.indexOf("feedback") > -1 ? feedbackHtml(c) : "");
+  el.innerHTML = h ? '<div class="cx-wrap" data-no="' + esc(c.no) + '">' + h + "</div>" : "";
+}
+function afterCancel(no) {
+  var rec = { no: no, status: "cancelled", cancelledBy: "customer" };
+  if (state.order && state.order.no === no && !$("modal").hidden) applyOrderRec(state.order, rec);
+  if (!$("trackModal").hidden && $("trackNo").value.trim().toUpperCase() === no) showTrackRec(no, rec);
+}
+document.addEventListener("click", function (e) {
+  var b = e.target.closest("[data-cx]"); if (!b) return;
+  var wrap = b.closest(".cx-wrap"); if (!wrap) return;
+  var no = wrap.getAttribute("data-no"), act = b.getAttribute("data-cx");
+  var ask = wrap.querySelector(".cx-ask"), conf = wrap.querySelector(".cx-confirm");
+  if (act === "cancel-open") { ask.hidden = true; conf.hidden = false; return; }
+  if (act === "cancel-keep") { conf.hidden = true; ask.hidden = false; return; }
+  if (act === "cancel-yes") {
+    var err = wrap.querySelector(".cx-err"); err.textContent = "";
+    b.disabled = true; b.textContent = "Cancelling…";
+    DB.cancelOrder(no, wrap.querySelector(".cx-reason").value).then(function () {
+      notify("Order " + no + " cancelled.");
+      afterCancel(no);
+    }, function () {
+      b.disabled = false; b.textContent = "Yes, cancel it";
+      err.innerHTML = "Could not cancel online. Please " + callLink() + " to cancel.";
+    });
+    return;
+  }
+  if (act === "star") {
+    var n = Number(b.getAttribute("data-n"));
+    wrap.setAttribute("data-rating", n);
+    wrap.querySelectorAll('[data-cx="star"]').forEach(function (x) {
+      var k = Number(x.getAttribute("data-n"));
+      x.classList.toggle("on", k <= n); x.setAttribute("aria-pressed", String(k === n));
+    });
+    return;
+  }
+  if (act === "fb-send") {
+    var r = Number(wrap.getAttribute("data-rating")) || 0, ferr = wrap.querySelector(".cx-fberr");
+    if (!r) { ferr.textContent = "Tap a star to rate your order."; return; }
+    var text = wrap.querySelector(".cx-comment").value.trim();
+    var who = (state.order && state.order.no === no ? state.order.name : (readLast() || {}).name) || "";
+    ferr.textContent = ""; b.disabled = true; b.textContent = "Sending…";
+    DB.sendFeedback(no, r, text, who).then(function () {
+      fbSet(no, { rating: r });
+      notify("Thank you for your feedback!");
+      var card = b.closest(".cx");
+      card.outerHTML = '<div class="cx fb-thanks"><h3>Thank you for your feedback</h3><div class="stars-static" aria-label="' + r + ' out of 5">' + starsText(r) + "</div></div>";
+    }, function () {
+      b.disabled = false; b.textContent = "Send feedback";
+      var msg = "Feedback for order " + no + ": " + starsText(r) + (text ? " " + text : "");
+      ferr.innerHTML = 'Could not send. Try again, or <a href="https://wa.me/' + waNumber() + "?text=" + encodeURIComponent(msg) + '" target="_blank" rel="noopener">send it on WhatsApp</a>.';
+    });
+  }
+});
+
 /* ---- track an order ---- */
 $("trackBtn").addEventListener("click", function () {
   $("trackNo").value = state.lastNo || (readLast() && readLast().no) || "";
   $("trackMsg").textContent = ""; $("trackSteps").innerHTML = "";
+  $("trackExtra").innerHTML = ""; $("trackExtra")._sig = "";
   $("trackModal").hidden = false; $("trackNo").focus();
 });
 $("trackGo").addEventListener("click", function () {
@@ -1203,12 +1373,21 @@ $("trackGo").addEventListener("click", function () {
   if (!/^DH-\d{5}$/.test(no)) { $("trackMsg").textContent = "Enter the order number, like DH-12345."; return; }
   if (trackStop) trackStop();
   $("trackMsg").textContent = "Checking " + no + "…";
-  trackStop = DB.track(no, function (rec) {
-    if (!rec) { $("trackMsg").textContent = "We could not find order " + no + ". Check the number and try again."; $("trackSteps").innerHTML = ""; return; }
-    $("trackMsg").textContent = "Order " + no + " is " + (rec.status === "done" ? "completed." : "in progress.");
-    $("trackSteps").innerHTML = stepsHtml(rec.status, rec.type || "Takeaway");
-  });
+  $("trackExtra").innerHTML = ""; $("trackExtra")._sig = "";
+  trackStop = DB.track(no, function (rec) { showTrackRec(no, rec); });
 });
+function showTrackRec(no, rec) {
+  if (!rec) {
+    $("trackMsg").textContent = "We could not find order " + no + ". Check the number and try again.";
+    $("trackSteps").innerHTML = ""; $("trackExtra").innerHTML = ""; $("trackExtra")._sig = "";
+    return;
+  }
+  var st = rec.status || "new";
+  $("trackMsg").textContent = "Order " + no + " is " + (st === "done" ? "completed." : st === "cancelled" ? (rec.cancelledBy === "owner" ? "cancelled by the restaurant." : "cancelled.") : "in progress.");
+  $("trackSteps").innerHTML = st === "cancelled" ? "" : stepsHtml(st, rec.type || "Takeaway");
+  renderCx($("trackExtra"), { no: no, status: st, cancelledBy: rec.cancelledBy, mine: isMine(no), saved: true,
+    rating: rec.rating || (fbGet(no) || {}).rating || 0 }, "cancel,feedback");
+}
 $("trackClose").addEventListener("click", function () { $("trackModal").hidden = true; if (trackStop) { trackStop(); trackStop = null; } });
 document.addEventListener("keydown", function (e) {
   if (e.key !== "Escape") return;
